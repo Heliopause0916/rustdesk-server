@@ -44,8 +44,9 @@ static DOWNGRADE_START_CHECK: AtomicUsize = AtomicUsize::new(1_800_000); // in m
 static LIMIT_SPEED: AtomicUsize = AtomicUsize::new(32 * 1024 * 1024); // in bit/s
 static TOTAL_BANDWIDTH: AtomicUsize = AtomicUsize::new(1024 * 1024 * 1024); // in bit/s
 static SINGLE_BANDWIDTH: AtomicUsize = AtomicUsize::new(128 * 1024 * 1024); // in bit/s
-                                                                            // Only the relay request that opens a pair is a framed message of ours; pairing lifts this
-                                                                            // for a leg that stays framed.
+
+// Only the relay request that opens a pair is a framed message of ours; pairing lifts this
+// for a leg that stays framed.
 const MAX_RELAY_REQUEST_LEN: usize = 128 << 10;
 // Fixed at the handshake, so it is sized for the session a websocket leg carries once paired.
 const WS_BUFFER_SIZE: usize = 64 << 10;

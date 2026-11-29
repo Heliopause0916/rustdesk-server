@@ -896,6 +896,7 @@ impl RendezvousServer {
     async fn query_share_peer(api_url: &str, peer_id: &str, conn_type: ConnType) -> bool {
         let conn_type_str = match conn_type {
             ConnType::FILE_TRANSFER => "file_transfer",
+            ConnType::TERMINAL => "terminal",
             _ => "default_conn",
         };
         let url = format!("{}/api/query-share-peer", api_url);
