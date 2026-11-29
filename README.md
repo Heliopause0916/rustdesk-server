@@ -285,6 +285,10 @@ services:
 | ENCRYPTED_ONLY | 是    | 如果设置为 **"1"**，将不接受未加密的连接。 |
 | KEY_PUB        | 是    | 密钥对中的公钥（Public Key）      |
 | KEY_PRIV       | 是    | 密钥对中的私钥（Private Key）     |
+| PROXY_PROTOCOL | 是    | 如果设置为 **"1"**，将解析入站连接的 PROXY protocol v1/v2 头（nginx/frp 传入真实客户端地址时使用），默认关闭 |
+| PROXY_TRUSTED_CIDR | 是 | 允许发送 PROXY 头的信任边界（逗号分隔 CIDR，默认 `127.0.0.0/8,::1/128`）；只应包含前端代理（nginx/frp）地址，配置过宽时范围内任意客户端可伪造 PROXY 头声明任意源地址 |
+
+启用 PROXY protocol 后，经前端转发的配置更新会被忽略，请通过 127.0.0.1 直连执行配置更新。
 
 ###  基于 S6-overlay 镜像的密钥管理
 

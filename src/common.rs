@@ -5,6 +5,7 @@ use hbb_common::{
     get_version_number, log, tokio, ResultType,
 };
 use ini::Ini;
+use once_cell::sync::Lazy;
 use sodiumoxide::crypto::sign;
 use std::{
     fs,
@@ -182,6 +183,45 @@ pub fn get_arg(name: &str) -> String {
 #[inline]
 pub fn get_arg_or(name: &str, default: String) -> String {
     get_arg_opt(name).unwrap_or(default)
+}
+
+/// Default trusted front-end CIDR list for PROXY protocol parsing.
+pub const DEFAULT_PROXY_TRUSTED_CIDRS: &str = "127.0.0.0/8,::1/128";
+
+static PROXY_TRUSTED: Lazy<crate::proxy_protocol::TrustedCidrs> = Lazy::new(|| {
+    let raw = get_arg("PROXY_TRUSTED_CIDR");
+    if raw.trim().is_empty() {
+        log::info!(
+            "PROXY_TRUSTED_CIDR is not set, using default: {}",
+            DEFAULT_PROXY_TRUSTED_CIDRS
+        );
+        crate::proxy_protocol::TrustedCidrs::default_list()
+    } else {
+        let list = crate::proxy_protocol::TrustedCidrs::parse(&raw);
+        if list.is_empty() {
+            log::warn!(
+                "PROXY_TRUSTED_CIDR={raw:?} contains no valid CIDR, using default: {}",
+                DEFAULT_PROXY_TRUSTED_CIDRS
+            );
+            crate::proxy_protocol::TrustedCidrs::default_list()
+        } else {
+            log::info!("PROXY_TRUSTED_CIDR={raw:?}");
+            list
+        }
+    }
+});
+
+/// Whether PROXY protocol parsing is enabled (`PROXY_PROTOCOL` == "1").
+/// When disabled, every path keeps its original behavior.
+#[allow(dead_code)]
+pub fn proxy_enabled() -> bool {
+    get_arg("PROXY_PROTOCOL") == "1"
+}
+
+/// Whether a connection's front-end address may send a PROXY protocol header.
+#[allow(dead_code)]
+pub fn is_proxy_trusted(addr: &SocketAddr) -> bool {
+    PROXY_TRUSTED.contains(addr)
 }
 
 #[allow(dead_code)]

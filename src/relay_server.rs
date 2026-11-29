@@ -1,3 +1,5 @@
+use crate::common::{is_proxy_trusted, proxy_enabled};
+use crate::proxy_protocol::read_proxy_header;
 use async_speed_limit::Limiter;
 use async_trait::async_trait;
 use hbb_common::{
@@ -8,7 +10,7 @@ use hbb_common::{
     protobuf::Message as _,
     rendezvous_proto::*,
     sleep,
-    tcp::FramedStream,
+    tcp::{FramedStream, TcpStreamTrait},
     timeout,
     tokio::{
         self,
@@ -398,8 +400,51 @@ async fn handle_connection(
     key: &str,
     ws: bool,
 ) {
+    if ws {
+        // The websocket port (21119) keeps its existing behavior, including the
+        // X-Real-IP / X-Forwarded-For handling inside make_pair.
+        let ip = hbb_common::try_into_v4(addr).ip().to_string();
+        let reported = addr.ip().to_string();
+        let listed = |list: &HashSet<String>| list.contains(&ip) || list.contains(&reported);
+        if listed(&*BLOCKLIST.read().await) {
+            log::info!("{} blocked", ip);
+            return;
+        }
+        let key = key.to_owned();
+        let limiter = limiter.clone();
+        tokio::spawn(async move {
+            allow_err!(make_pair(stream, addr, &key, limiter, true).await);
+        });
+        return;
+    }
+    if proxy_enabled() && is_proxy_trusted(&addr) {
+        let limiter = limiter.clone();
+        let key = key.to_owned();
+        tokio::spawn(async move {
+            match read_proxy_header(stream, addr).await {
+                Ok((new_addr, wrapped)) => {
+                    handle_tcp_connection(wrapped, new_addr, &limiter, &key).await;
+                }
+                Err(err) => {
+                    log::warn!("Invalid PROXY header from {addr}: {err}");
+                }
+            }
+        });
+        return;
+    }
+    handle_tcp_connection(stream, addr, limiter, key).await;
+}
+
+/// Handles a TCP (21117) relay connection. The stream may be the original
+/// `TcpStream` or a `WrappedStream` that carries PROXY protocol pre-read bytes.
+async fn handle_tcp_connection<S: TcpStreamTrait + Send + Sync + 'static>(
+    stream: S,
+    addr: SocketAddr,
+    limiter: &Limiter,
+    key: &str,
+) {
     let ip = hbb_common::try_into_v4(addr).ip();
-    if !ws && ip.is_loopback() {
+    if ip.is_loopback() {
         let limiter = limiter.clone();
         tokio::spawn(async move {
             let mut stream = stream;
@@ -428,7 +473,7 @@ async fn handle_connection(
     let key = key.to_owned();
     let limiter = limiter.clone();
     tokio::spawn(async move {
-        allow_err!(make_pair(stream, addr, &key, limiter, ws).await);
+        make_pair_(FramedStream::from(stream, addr), addr, &key, limiter).await;
     });
 }
 

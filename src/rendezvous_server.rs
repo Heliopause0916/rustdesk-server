@@ -1,6 +1,7 @@
 use crate::common::*;
 use crate::jwt;
 use crate::peer::*;
+use crate::proxy_protocol::{read_proxy_header, strip_proxy_v2, ProxyDatagram};
 use hbb_common::{
     allow_err, bail,
     bytes::{Bytes, BytesMut},
@@ -17,7 +18,7 @@ use hbb_common::{
         register_pk_response::Result::{TOO_FREQUENT, UUID_MISMATCH},
         *,
     },
-    tcp::FramedStream,
+    tcp::{DynTcpStream, FramedStream},
     timeout,
     tokio::{
         self,
@@ -49,7 +50,7 @@ enum Data {
 }
 
 const REG_TIMEOUT: i64 = 100_000; //当使用websocket时，注册间隔时间会很长，改为100
-type TcpStreamSink = SplitSink<Framed<TcpStream, BytesCodec>, Bytes>;
+type TcpStreamSink = SplitSink<Framed<DynTcpStream, BytesCodec>, Bytes>;
 type WsSink = SplitSink<tokio_tungstenite::WebSocketStream<TcpStream>, tungstenite::Message>;
 enum Sink {
     TcpStream(TcpStreamSink),
@@ -405,8 +406,20 @@ impl RendezvousServer {
                 }
                 res = socket.next() => {
                     match res {
-                        Some(Ok((bytes, addr))) => {
-                            if let Err(err) = self.handle_udp(&bytes, addr.into(), socket, key).await {
+                        Some(Ok((mut bytes, addr))) => {
+                            let mut addr: SocketAddr = addr.into();
+                            if proxy_enabled() && is_proxy_trusted(&addr) {
+                                match strip_proxy_v2(&mut bytes) {
+                                    Ok(ProxyDatagram::NotProxy) => {}
+                                    Ok(ProxyDatagram::Proxied(new_addr)) => addr = new_addr,
+                                    Ok(ProxyDatagram::Local) => {}
+                                    Err(err) => {
+                                        log::warn!("Invalid PROXY v2 datagram from {addr}: {err}");
+                                        continue;
+                                    }
+                                }
+                            }
+                            if let Err(err) = self.handle_udp(&bytes, addr, socket, key).await {
                                 log::error!("udp failure: {}", err);
                                 return LoopFailure::UdpSocket;
                             }
@@ -1401,6 +1414,27 @@ impl RendezvousServer {
 
     /// Handles loopback console requests and external NAT or online-status queries.
     async fn handle_listener2(&self, stream: TcpStream, addr: SocketAddr) {
+        if proxy_enabled() && is_proxy_trusted(&addr) {
+            let rs = self.clone();
+            tokio::spawn(async move {
+                match read_proxy_header(stream, addr).await {
+                    Ok((new_addr, wrapped)) => {
+                        rs.handle_listener2_inner(wrapped, new_addr).await;
+                    }
+                    Err(err) => {
+                        log::warn!("Invalid PROXY header from {addr}: {err}");
+                    }
+                }
+            });
+            return;
+        }
+        self.handle_listener2_inner(stream, addr).await;
+    }
+
+    async fn handle_listener2_inner<S>(&self, stream: S, addr: SocketAddr)
+    where
+        S: hbb_common::tcp::TcpStreamTrait + Send + Sync + 'static,
+    {
         let mut rs = self.clone();
         let ip = try_into_v4(addr).ip();
         if ip.is_loopback() {
@@ -1509,6 +1543,20 @@ impl RendezvousServer {
                 }
             }
         } else {
+            let stream: DynTcpStream = if proxy_enabled() && is_proxy_trusted(&addr) {
+                match read_proxy_header(stream, addr).await {
+                    Ok((new_addr, wrapped)) => {
+                        addr = new_addr;
+                        DynTcpStream(Box::new(wrapped))
+                    }
+                    Err(err) => {
+                        log::warn!("Invalid PROXY header from {addr}: {err}");
+                        return Err(err.into());
+                    }
+                }
+            } else {
+                DynTcpStream(Box::new(stream))
+            };
             let mut framed = Framed::new(stream, BytesCodec::new());
             framed.codec_mut().set_max_packet_length(*MAX_MESSAGE);
             let (a, mut b) = framed.split();
