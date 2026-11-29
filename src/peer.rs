@@ -34,6 +34,11 @@ pub(crate) struct PeerInfo {
 
 pub(crate) struct Peer {
     pub(crate) socket_addr: SocketAddr,
+    /// Address of the last UDP session this peer used to reach hbbs (in PROXY
+    /// mode: the proxy front-end's per-session UDP socket, i.e. where UDP
+    /// replies and notifications must be sent). Unknown for peers that only
+    /// registered over TCP.
+    pub(crate) reply_addr: Option<SocketAddr>,
     pub(crate) last_reg_time: Instant,
     pub(crate) guid: Vec<u8>,
     pub(crate) uuid: Bytes,
@@ -48,6 +53,7 @@ impl Default for Peer {
     fn default() -> Self {
         Self {
             socket_addr: "0.0.0.0:0".parse().unwrap(),
+            reply_addr: None,
             last_reg_time: get_expired_time(),
             guid: Vec::new(),
             uuid: Bytes::new(),
@@ -57,6 +63,15 @@ impl Default for Peer {
             // disabled: false,
             reg_pk: (0, get_expired_time()),
         }
+    }
+}
+
+impl Peer {
+    /// Address for UDP notifications (PunchHole / RequestRelay): the last
+    /// known UDP session source when known, falling back to the registered
+    /// logical address.
+    pub(crate) fn udp_send_addr(&self) -> SocketAddr {
+        self.reply_addr.unwrap_or(self.socket_addr)
     }
 }
 
@@ -179,5 +194,27 @@ impl PeerMap {
     #[inline]
     pub(crate) async fn is_in_memory(&self, id: &str) -> bool {
         self.map.read().await.contains_key(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn udp_send_addr_prefers_reply_addr_and_falls_back() {
+        let mut peer = Peer::default();
+        // No reply addr yet: the registered logical address is used.
+        assert_eq!(peer.udp_send_addr(), peer.socket_addr);
+        let logical: SocketAddr = "198.51.100.7:4321".parse().unwrap();
+        peer.socket_addr = logical;
+        assert_eq!(peer.udp_send_addr(), logical);
+        // Reply addr set: it wins (PROXY mode).
+        let reply: SocketAddr = "127.0.0.1:34567".parse().unwrap();
+        peer.reply_addr = Some(reply);
+        assert_eq!(peer.udp_send_addr(), reply);
+        // Reply addr lost (peer re-registered over TCP): fall back again.
+        peer.reply_addr = None;
+        assert_eq!(peer.udp_send_addr(), logical);
     }
 }

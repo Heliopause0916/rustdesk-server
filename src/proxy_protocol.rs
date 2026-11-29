@@ -8,8 +8,10 @@
 //! reading the full header, stripping it from UDP datagrams, and wrapping the
 //! TCP stream so bytes already read while probing are not lost.
 
+use crate::common::{is_proxy_trusted, proxy_enabled};
 use hbb_common::{
     bytes::{Buf, BytesMut},
+    log,
     tokio::{
         io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf},
         net::TcpStream,
@@ -347,6 +349,55 @@ pub fn strip_proxy_v2(bytes: &mut BytesMut) -> io::Result<ProxyDatagram> {
     }
 }
 
+/// Result of checking a UDP datagram for a PROXY v2 header with reply-address
+/// separation.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UdpProxyOutcome {
+    /// A valid v2 header was stripped: `logical` is the real client address
+    /// taken from the header (used for all logic decisions), `reply` is the
+    /// datagram's actual source address (the proxy's per-client-session UDP
+    /// socket), where replies must be sent so the proxy can match the session
+    /// and forward them to the client.
+    Proxied {
+        logical: SocketAddr,
+        reply: SocketAddr,
+    },
+    /// PROXY handling is disabled, the source is not trusted, or the datagram
+    /// carries no header: the caller must use the source address for both the
+    /// logical and the reply role.
+    PassThrough,
+    /// The signature matched but the header was malformed or truncated: the
+    /// caller must drop this datagram.
+    Drop,
+}
+
+/// Strips a PROXY v2 header from a UDP datagram and separates the logical
+/// client address from the reply address.
+///
+/// `src` is the datagram's actual source address (the front-end UDP socket for
+/// this client session). A header is only parsed when PROXY handling is enabled
+/// and `src` is in the trusted CIDR list; otherwise the datagram is returned
+/// unchanged and `PassThrough` tells the caller to use `src` for both roles. A
+/// signature that matches but cannot be parsed is `Drop`.
+#[allow(dead_code)]
+pub fn strip_udp_proxy(bytes: &mut BytesMut, src: SocketAddr) -> UdpProxyOutcome {
+    if !proxy_enabled() || !is_proxy_trusted(&src) {
+        return UdpProxyOutcome::PassThrough;
+    }
+    match strip_proxy_v2(bytes) {
+        Ok(ProxyDatagram::Proxied(logical)) => UdpProxyOutcome::Proxied {
+            logical,
+            reply: src,
+        },
+        Ok(ProxyDatagram::NotProxy | ProxyDatagram::Local) => UdpProxyOutcome::PassThrough,
+        Err(err) => {
+            log::warn!("Invalid PROXY v2 datagram from {src}: {err}");
+            UdpProxyOutcome::Drop
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -514,6 +565,65 @@ mod tests {
         let full = encode_v2("203.0.113.6:54321", "127.0.0.1:21116");
         let mut bytes = BytesMut::from(&full[..full.len() - 2]);
         assert!(strip_proxy_v2(&mut bytes).is_err());
+    }
+
+    #[test]
+    fn strip_udp_proxy_separates_logical_and_reply() {
+        let trusted_src: SocketAddr = "127.0.0.1:34567".parse().unwrap();
+        let untrusted_src: SocketAddr = "10.0.0.1:34567".parse().unwrap();
+        let real: SocketAddr = "198.51.100.7:4321".parse().unwrap();
+
+        // PROXY disabled: a valid header from a trusted source passes through
+        // untouched (the caller keeps the source for both roles).
+        std::env::remove_var("PROXY_PROTOCOL");
+        let mut bytes = BytesMut::from(&encode_v2("198.51.100.7:4321", "127.0.0.1:21116")[..]);
+        bytes.extend_from_slice(b"PAYLOAD");
+        assert_eq!(
+            strip_udp_proxy(&mut bytes, trusted_src),
+            UdpProxyOutcome::PassThrough
+        );
+        assert!(bytes.starts_with(&V2_SIGNATURE));
+
+        // Enabled + trusted source: logical = real client, reply = datagram
+        // source, payload stripped.
+        std::env::set_var("PROXY_PROTOCOL", "1");
+        let mut bytes = BytesMut::from(&encode_v2("198.51.100.7:4321", "127.0.0.1:21116")[..]);
+        bytes.extend_from_slice(b"PAYLOAD");
+        assert_eq!(
+            strip_udp_proxy(&mut bytes, trusted_src),
+            UdpProxyOutcome::Proxied {
+                logical: real,
+                reply: trusted_src
+            }
+        );
+        assert_eq!(&bytes[..], b"PAYLOAD");
+
+        // Enabled + untrusted source with a header: pass through, no parsing.
+        let mut bytes = BytesMut::from(&encode_v2("198.51.100.7:4321", "127.0.0.1:21116")[..]);
+        bytes.extend_from_slice(b"PAYLOAD");
+        assert_eq!(
+            strip_udp_proxy(&mut bytes, untrusted_src),
+            UdpProxyOutcome::PassThrough
+        );
+        assert!(bytes.starts_with(&V2_SIGNATURE));
+
+        // Enabled + no header (plain payload): pass through.
+        let mut bytes = BytesMut::from(&b"hello datagram"[..]);
+        assert_eq!(
+            strip_udp_proxy(&mut bytes, trusted_src),
+            UdpProxyOutcome::PassThrough
+        );
+        assert_eq!(&bytes[..], b"hello datagram");
+
+        // Enabled + signature matches but the header is truncated: Drop.
+        let mut bytes = BytesMut::from(&V2_SIGNATURE[..]);
+        assert_eq!(
+            strip_udp_proxy(&mut bytes, trusted_src),
+            UdpProxyOutcome::Drop
+        );
+
+        // Leave PROXY_PROTOCOL unset for the rest of the test binary.
+        std::env::remove_var("PROXY_PROTOCOL");
     }
 
     #[test]
