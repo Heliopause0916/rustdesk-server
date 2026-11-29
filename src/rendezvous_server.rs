@@ -119,8 +119,7 @@ const MAX_MESSAGE_KB_CAP: usize = 64 << 10;
 const WS_DEFAULT_MAX_FRAME_SIZE: usize = 16 << 20;
 // Every connection pays its read buffer up front, and tungstenite's default is 128 KiB.
 const WS_BUFFER_SIZE: usize = 8 << 10;
-static MAX_MESSAGE: Lazy<usize> =
-    Lazy::new(|| max_message_kb(&get_arg("MAX_MESSAGE_KB")) << 10);
+static MAX_MESSAGE: Lazy<usize> = Lazy::new(|| max_message_kb(&get_arg("MAX_MESSAGE_KB")) << 10);
 
 fn max_message_kb(arg: &str) -> usize {
     match arg.parse::<usize>() {
@@ -1107,7 +1106,10 @@ impl RendezvousServer {
                         allow_err!(s.send(Bytes::from(bytes)).await);
                     }
                     Sink::Ws(ws) => {
-                        allow_err!(ws.send(tungstenite::Message::Binary(Bytes::from(bytes))).await);
+                        allow_err!(
+                            ws.send(tungstenite::Message::Binary(Bytes::from(bytes)))
+                                .await
+                        );
                     }
                 }
             }

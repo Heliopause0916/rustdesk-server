@@ -130,17 +130,13 @@ pub fn init_args(args: &str, name: &str, about: &str) {
         .get_matches();
     if let Ok(v) = Ini::load_from_file(".env") {
         if let Some(section) = v.section(None::<String>) {
-            section
-                .iter()
-                .for_each(|(k, v)| set_arg(k, v));
+            section.iter().for_each(|(k, v)| set_arg(k, v));
         }
     }
     if let Some(config) = matches.value_of("config") {
         if let Ok(v) = Ini::load_from_file(config) {
             if let Some(section) = v.section(None::<String>) {
-                section
-                    .iter()
-                    .for_each(|(k, v)| set_arg(k, v));
+                section.iter().for_each(|(k, v)| set_arg(k, v));
             }
         }
     }
@@ -641,6 +637,8 @@ mod tests {
         gen_sk(0).unwrap();
         assert_eq!(fs::read(path).unwrap(), contents);
         std::env::set_current_dir(directory.path().parent().unwrap()).unwrap();
+    }
+
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     #[test]

@@ -44,8 +44,8 @@ static DOWNGRADE_START_CHECK: AtomicUsize = AtomicUsize::new(1_800_000); // in m
 static LIMIT_SPEED: AtomicUsize = AtomicUsize::new(32 * 1024 * 1024); // in bit/s
 static TOTAL_BANDWIDTH: AtomicUsize = AtomicUsize::new(1024 * 1024 * 1024); // in bit/s
 static SINGLE_BANDWIDTH: AtomicUsize = AtomicUsize::new(128 * 1024 * 1024); // in bit/s
-// Only the relay request that opens a pair is a framed message of ours; pairing lifts this
-// for a leg that stays framed.
+                                                                            // Only the relay request that opens a pair is a framed message of ours; pairing lifts this
+                                                                            // for a leg that stays framed.
 const MAX_RELAY_REQUEST_LEN: usize = 128 << 10;
 // Fixed at the handshake, so it is sized for the session a websocket leg carries once paired.
 const WS_BUFFER_SIZE: usize = 64 << 10;
@@ -56,11 +56,7 @@ const BLACKLIST_FILE: &str = "blacklist.txt";
 const BLOCKLIST_FILE: &str = "blocklist.txt";
 
 #[tokio::main(flavor = "multi_thread")]
-pub async fn start_with_bind(
-    bind_addr: Option<IpAddr>,
-    port: &str,
-    key: &str,
-) -> ResultType<()> {
+pub async fn start_with_bind(bind_addr: Option<IpAddr>, port: &str, key: &str) -> ResultType<()> {
     let key = get_server_sk(key)?;
     if let Ok(mut file) = std::fs::File::open(BLACKLIST_FILE) {
         let mut contents = String::new();
@@ -915,7 +911,10 @@ mod message_size_tests {
         BytesCodec::new()
             .encode(Bytes::from(vec![0u8; payload_len]), &mut frame)
             .unwrap();
-        client.write_all(&frame[..frame.len() - payload_len]).await.unwrap();
+        client
+            .write_all(&frame[..frame.len() - payload_len])
+            .await
+            .unwrap();
         let mut byte = [0u8; 1];
         let read = timeout(5_000, client.read(&mut byte))
             .await
@@ -945,7 +944,10 @@ mod message_size_tests {
             while client.read(&mut buf).await.unwrap_or(0) > 0 {}
         })
         .await;
-        assert!(closed.is_ok(), "hbbr waited for the payload of an oversized relay request");
+        assert!(
+            closed.is_ok(),
+            "hbbr waited for the payload of an oversized relay request"
+        );
     }
 
     #[hbb_common::tokio::test]
