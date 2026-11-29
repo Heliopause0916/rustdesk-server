@@ -83,10 +83,13 @@ static API_ADDR: Lazy<String> = Lazy::new(|| {
 /// Shared HTTP client for all api server calls, with a hard timeout so a
 /// slow or unreachable api server cannot stall the rendezvous paths.
 static HTTP_CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
-    reqwest::Client::builder()
+    let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
-        .build()
-        .expect("Failed to build HTTP client for API calls")
+        .build();
+    match client {
+        Ok(client) => client,
+        Err(e) => panic!("failed to build HTTP client for API calls: {e}"),
+    }
 });
 const MAX_RELAY_UUID_LEN: usize = 128;
 
